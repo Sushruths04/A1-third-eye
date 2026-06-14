@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -28,14 +29,50 @@ def image_to_bytes(image: Image.Image | np.ndarray | str | Path) -> bytes:
     return buffer.getvalue()
 
 
+WAV_PREFIX = "thirdeye_"
+
+
 def bytes_to_wav(audio_bytes: bytes) -> str:
     if not audio_bytes:
         raise ValueError("Audio data is empty.")
 
-    output = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
+    output = tempfile.NamedTemporaryFile(delete=False, prefix=WAV_PREFIX, suffix=".wav")
     output.write(audio_bytes)
     output.close()
     return output.name
+
+
+def cleanup_wav(path: str | None) -> None:
+    if path and os.path.exists(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def prune_old_wavs(max_age_seconds: float = 600.0) -> int:
+    """Best-effort cleanup of stale Third Eye temp WAVs.
+
+    Only removes files older than ``max_age_seconds`` so a clip currently being
+    served to the browser is never deleted. Returns the number of files removed.
+    """
+    import time
+
+    removed = 0
+    temp_dir = Path(tempfile.gettempdir())
+    cutoff = time.time() - max_age_seconds
+    try:
+        candidates = temp_dir.glob(f"{WAV_PREFIX}*.wav")
+    except OSError:
+        return 0
+    for candidate in candidates:
+        try:
+            if candidate.stat().st_mtime < cutoff:
+                candidate.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def read_audio_bytes(audio_path: str | Path) -> bytes:
@@ -51,13 +88,14 @@ def safe_call(
 ) -> T | None:
     try:
         return fn(*args, **kwargs)
-    except Exception:
+    except Exception as exc:
         LOGGER.exception("Third Eye stage failed: %s", getattr(fn, "__name__", fn))
+        detail = f"{warn} ({type(exc).__name__}: {exc})"
         try:
             import gradio as gr
 
-            gr.Warning(warn)
+            gr.Warning(detail if len(detail) < 200 else warn)
         except Exception:
-            LOGGER.warning(warn)
+            LOGGER.warning(detail)
         return fallback
 

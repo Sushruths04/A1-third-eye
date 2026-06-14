@@ -9,7 +9,13 @@ from pathlib import Path
 
 import gradio as gr
 
-from utils import bytes_to_wav, image_to_bytes, read_audio_bytes, safe_call
+from utils import (
+    bytes_to_wav,
+    image_to_bytes,
+    prune_old_wavs,
+    read_audio_bytes,
+    safe_call,
+)
 
 ROOT = Path(__file__).parent
 ASSETS = ROOT / "assets"
@@ -109,13 +115,23 @@ def resolve_question(
     language: str,
 ) -> str:
     if mode == "Read Text":
-        return "Read all text visible in this image, word by word, exactly as written."
+        return (
+            "Read every word and number in this image exactly as written. "
+            "Include all text, labels, prices, dates, directions, and signs. "
+            "Do not interpret or explain — just read the text verbatim."
+        )
     if mode == "Describe":
-        return "Describe everything visible in detail for a blind or low-vision user."
+        return (
+            "Describe this image for a blind person. Read any text you see word by word. "
+            "Describe objects, people, colors, layout, and all visible details."
+        )
     if typed_question.strip():
         return typed_question.strip()
     if not audio_path:
-        return "What is in front of me?"
+        return (
+            "What is in this image? Read any text, labels, or writing visible. "
+            "Describe objects, brands, colors, and details."
+        )
 
     audio_bytes = read_audio_bytes(audio_path)
     stt_language = language if language in STT_LANGUAGES else "en"
@@ -142,6 +158,9 @@ def run_pipeline(
     language_name: str,
     progress=gr.Progress(),
 ):
+    # Bound temp-WAV disk usage without deleting a clip still being served.
+    prune_old_wavs()
+
     if image is None:
         gr.Warning("No image captured. Point the camera or choose an example.")
         yield (
@@ -199,6 +218,7 @@ def run_pipeline(
             image_to_bytes(image),
             question,
             language,
+            mode == "Read Text",  # tile: enlarge small text for verbatim OCR
             fallback="",
             warn="The vision model is unavailable. Please try once more.",
         ) or ""
@@ -387,5 +407,6 @@ demo = build_demo()
 if __name__ == "__main__":
     demo.queue(default_concurrency_limit=2).launch(
         server_name="0.0.0.0",
+        server_port=8080,
         show_error=False,
     )

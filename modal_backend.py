@@ -26,6 +26,8 @@ vision_image = (
         "sentencepiece>=0.1.99",
         "timm==0.9.10",
         "pillow>=10",
+        "peft==0.9.0",
+        "numpy<2",
     )
     .env(cache_env)
 )
@@ -35,7 +37,7 @@ tts_image = (
         "nvidia/cuda:12.8.1-cudnn-runtime-ubuntu22.04",
         add_python="3.11",
     )
-    .apt_install("ffmpeg", "libsox-dev")
+    .apt_install("ffmpeg", "libsox-dev", "build-essential")
     .pip_install(
         "torch>=2.5",
         "voxcpm>=0.1.0",
@@ -43,7 +45,7 @@ tts_image = (
         "soundfile>=0.12",
         "numpy>=1.26",
     )
-    .env(cache_env)
+    .env({**cache_env, "TORCHDYNAMO_DISABLE": "1"})
 )
 
 stt_image = (
@@ -75,20 +77,62 @@ def _load_vision():
         import torch
         from transformers import AutoModel, AutoTokenizer
 
+        # The MiniCPM-V-2 model card recommends bfloat16; it is more numerically
+        # stable than float16 and reduces OCR drift on small text.
         _vision_model = (
             AutoModel.from_pretrained(
                 VISION_MODEL_ID,
                 trust_remote_code=True,
-                torch_dtype=torch.float16,
+                torch_dtype=torch.bfloat16,
             )
-            .to(device="cuda", dtype=torch.float16)
+            .to(device="cuda", dtype=torch.bfloat16)
             .eval()
         )
         _vision_tokenizer = AutoTokenizer.from_pretrained(
             VISION_MODEL_ID,
             trust_remote_code=True,
         )
+        param = next(_vision_model.parameters())
+        print(
+            f"[third-eye VISION] loaded {VISION_MODEL_ID} "
+            f"| device={param.device} | dtype={param.dtype}",
+            flush=True,
+        )
     return _vision_model, _vision_tokenizer
+
+
+def _chat_once(model, tokenizer, image, prompt: str) -> str:
+    # Greedy decoding (sampling=False) for an accessibility tool: most faithful,
+    # repeatable output; removes temperature-driven hallucinations (e.g. "$20" for
+    # an "$18" item). `sampling` is a supported chat() arg.
+    answer, _, _ = model.chat(
+        image=image,
+        msgs=[{"role": "user", "content": prompt}],
+        context=None,
+        tokenizer=tokenizer,
+        sampling=False,
+    )
+    return answer.strip()
+
+
+def stitch_overlapping_text(parts: list[str], max_overlap_words: int = 12) -> str:
+    """Join OCR results from overlapping image bands, removing the duplicated
+    region. Finds the longest suffix of the running text that matches the prefix
+    of the next part (case-insensitive) and drops it. Pure function — unit tested."""
+    parts = [p.strip() for p in parts if p and p.strip()]
+    if not parts:
+        return ""
+    words = parts[0].split()
+    for nxt in parts[1:]:
+        nwords = nxt.split()
+        limit = min(len(words), len(nwords), max_overlap_words)
+        overlap = 0
+        for k in range(limit, 0, -1):
+            if [w.lower() for w in words[-k:]] == [w.lower() for w in nwords[:k]]:
+                overlap = k
+                break
+        words += nwords[overlap:]
+    return " ".join(words)
 
 
 @app.function(
@@ -97,7 +141,11 @@ def _load_vision():
     timeout=300,
     volumes=cache_mount,
 )
-def describe_scene(image_bytes: bytes, question: str, lang: str = "en") -> str:
+def describe_scene(
+    image_bytes: bytes, question: str, lang: str = "en", tile: bool = False
+) -> str:
+    import time
+
     from PIL import Image
 
     model, tokenizer = _load_vision()
@@ -106,15 +154,26 @@ def describe_scene(image_bytes: bytes, question: str, lang: str = "en") -> str:
     if lang == "zh":
         prompt += " Answer in Chinese."
 
-    answer, _, _ = model.chat(
-        image=image,
-        msgs=[{"role": "user", "content": prompt}],
-        context=None,
-        tokenizer=tokenizer,
-        sampling=True,
-        temperature=0.7,
+    start = time.time()
+    if not tile:
+        answer = _chat_once(model, tokenizer, image, prompt)
+        print(f"[third-eye VISION] chat: {time.time() - start:.2f}s", flush=True)
+        return answer
+
+    # Tiled OCR for verbatim Read Text mode: small text on a full image exceeds a
+    # 2.8B VLM's OCR resolution (it merged "MANGO LASSI" -> "MANGOLAISSI"). Splitting
+    # into overlapping top/bottom bands enlarges the relative text per call; the
+    # overlap is stitched away. Automatic — no box-drawing, which a blind user can't do.
+    w, h = image.size
+    bands = [(0, 0, w, int(h * 0.55)), (0, int(h * 0.45), w, h)]
+    parts = [_chat_once(model, tokenizer, image.crop(box), prompt) for box in bands]
+    answer = stitch_overlapping_text(parts)
+    print(
+        f"[third-eye VISION] tiled chat ({len(bands)} bands): "
+        f"{time.time() - start:.2f}s",
+        flush=True,
     )
-    return answer.strip()
+    return answer
 
 
 def _load_tts():
@@ -138,6 +197,8 @@ def speak(text: str, lang: str = "en") -> bytes:
 
     if not text.strip():
         raise ValueError("Cannot synthesize empty text.")
+
+    text = text.strip()[:500]
 
     model = _load_tts()
     waveform = model.generate(
@@ -181,3 +242,56 @@ def smoke_test(image_path: str = "assets/sample_menu.jpg"):
     with open("out.wav", "wb") as output:
         output.write(audio)
     print("Saved out.wav")
+
+
+@app.local_entrypoint()
+def read_test(image_path: str = "assets/sample_menu.jpg", prompt: str = ""):
+    """Test Read Text (verbatim OCR) mode for transcription distortion."""
+    read_prompt = prompt or (
+        "Read every word and number in this image exactly as written. "
+        "Include all text, labels, prices, dates, directions, and signs. "
+        "Do not interpret or explain - just read the text verbatim."
+    )
+    image_bytes = open(image_path, "rb").read()
+    answer = describe_scene.remote(image_bytes, read_prompt, "en", True)
+    print(f"READ [{image_path}]:\n{answer}")
+
+
+@app.local_entrypoint()
+def ask_test(
+    image_path: str = "assets/sample_menu.jpg",
+    question_text: str = "What is the cheapest item on the menu and how much does it cost?",
+):
+    """End-to-end 'Ask' pipeline test: speak a question -> STT -> vision answer.
+
+    Synthesizes the question to audio so we can compare what was SPOKEN vs HEARD,
+    then checks whether the vision model actually ANSWERS that question.
+    """
+    print(f"SPOKEN:   {question_text!r}")
+    q_audio = speak.remote(question_text, "en")
+    heard = transcribe_audio.remote(q_audio, "en")
+    print(f"HEARD:    {heard!r}")
+
+    image_bytes = open(image_path, "rb").read()
+    answer = describe_scene.remote(image_bytes, heard, "en")
+    print(f"ANSWER:   {answer!r}")
+
+
+@app.local_entrypoint()
+def stt_benchmark(audio_path: str = "test_speech.wav"):
+    import time
+
+    audio_bytes = open(audio_path, "rb").read()
+    print(f"Benchmarking STT on {audio_path} ({len(audio_bytes)} bytes)")
+
+    t0 = time.time()
+    text1 = transcribe_audio.remote(audio_bytes, "en")
+    cold = time.time() - t0
+    print(f"\n[COLD] total round-trip: {cold:.1f}s")
+    print(f"[COLD] transcript: {text1!r}")
+
+    t1 = time.time()
+    text2 = transcribe_audio.remote(audio_bytes, "en")
+    warm = time.time() - t1
+    print(f"\n[WARM] total round-trip: {warm:.1f}s")
+    print(f"[WARM] transcript: {text2!r}")
