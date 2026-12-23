@@ -19,8 +19,9 @@ tags:
   - tiny-titan
   - off-brand
 ---
+<p align="center"><img src="docs/banner.svg" alt="Third Eye" width="100%"></p>
 
-# Third Eye
+<p align="center"><img src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python"> <img src="https://img.shields.io/badge/Gradio-F97316?style=for-the-badge&logo=gradio&logoColor=white" alt="Gradio"> <img src="https://img.shields.io/badge/Modal-1B1B1B?style=for-the-badge" alt="Modal"> <img src="https://img.shields.io/badge/Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black" alt="Hugging Face"></p>
 
 Third Eye is a voice-first visual assistant for blind and low-vision people. Point a
 camera at a menu, medicine label, sign, or scene, ask a question, and hear the answer
