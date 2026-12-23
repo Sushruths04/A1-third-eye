@@ -23,6 +23,21 @@ tags:
 
 <p align="center"><img src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python"> <img src="https://img.shields.io/badge/Gradio-F97316?style=for-the-badge&logo=gradio&logoColor=white" alt="Gradio"> <img src="https://img.shields.io/badge/Modal-1B1B1B?style=for-the-badge" alt="Modal"> <img src="https://img.shields.io/badge/Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black" alt="Hugging Face"></p>
 
+<p align="center">
+<img src="docs/media/A1-third-eye.png" width="70%" alt="Start screen, run locally in mock mode" title="Start screen, run locally in mock mode">
+<br><sub>Start screen, run locally in mock mode</sub></p>
+
+## At a glance
+
+```mermaid
+flowchart LR
+n0["Camera or upload"] --> n2["MiniCPM-V<br/>vision and OCR"]
+n1["Spoken question"] --> n3["Cohere Transcribe"] --> n2
+n2 --> n4["VoxCPM2<br/>speech"] --> n5["Answer: heard and shown"]
+classDef s fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#111827
+class n0,n1,n2,n3,n4,n5 s
+```
+
 Third Eye is a voice-first visual assistant for blind and low-vision people. Point a
 camera at a menu, medicine label, sign, or scene, ask a question, and hear the answer
 without typing.
